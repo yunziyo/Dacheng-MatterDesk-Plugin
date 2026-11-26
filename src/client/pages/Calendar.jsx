@@ -223,9 +223,9 @@ export function Calendar() {
   return <div className="cwb-content cwb-workspace-page cwb-calendar-page">
     <div className="cwb-page-title"><div><h1>日历</h1><p>庭审、期限和任务安排 · 调整执行时间不会改变截止日期</p></div></div>
     <div className="cwb-calendar-toolbar">
-      <button className="cwb-btn cwb-btn--small" onClick={() => changePeriod(-1)}>{view === 'week' ? '上一周' : '上月'}</button>
+      <button className="cwb-btn cwb-btn--small" onClick={() => changePeriod(-1)}>{view === 'week' ? '上一周' : '上个月'}</button>
       <button className="cwb-btn cwb-btn--small" onClick={() => setAnchor(today)}>今天</button>
-      <button className="cwb-btn cwb-btn--small" onClick={() => changePeriod(1)}>{view === 'week' ? '下一周' : '下月'}</button>
+      <button className="cwb-btn cwb-btn--small" onClick={() => changePeriod(1)}>{view === 'week' ? '下一周' : '下个月'}</button>
       <strong className="cwb-calendar-heading">{heading}</strong>
       <span className="cwb-spacer" />
       <div className="cwb-view-switch"><button aria-pressed={view === 'week'} onClick={() => setView('week')}>周</button><button aria-pressed={view === 'month'} onClick={() => setView('month')}>月</button></div>

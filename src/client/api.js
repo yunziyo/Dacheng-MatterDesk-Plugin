@@ -145,7 +145,7 @@ export async function exportBackup() {
   anchor.href = url
   anchor.download = `案件工作台备份-${new Date().toISOString().slice(0, 10)}.json`
   anchor.click()
-  URL.revokeObjectURL(url)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export async function restoreBackup(backup) {
