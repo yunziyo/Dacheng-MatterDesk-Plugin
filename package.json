@@ -1,0 +1,46 @@
+{
+  "name": "@local/case-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "案件工作台原型：关键日期、任务、案件、日历和材料处理，使用匿名样例数据。",
+  "exports": {
+    ".": "./host/index.js",
+    "./client": "./dist/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "dist/client.js",
+    "host",
+    "host/backfill.js",
+    "icon.svg",
+    "locale/*.json",
+    "shared"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node scripts/check-store.mjs && node scripts/check-tools.mjs && node scripts/check-file-drop.mjs && node scripts/check-backfill.mjs && node scripts/check-interpret.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "^0.2.2-rc.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  }
+}
