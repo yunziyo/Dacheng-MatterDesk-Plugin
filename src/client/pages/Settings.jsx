@@ -10,7 +10,7 @@ const PANES = [
 ]
 
 const PANE_KEY = 'case-workbench.settings-pane'
-const TIME_DEFAULTS = { reminderTime: '10:00', dailySummaryTime: '18:00' }
+const TIME_DEFAULTS = { reminderTime: '10:00' }
 
 function readPane() {
   try {
@@ -180,10 +180,13 @@ export function Settings({ pickDirectory }) {
               </div>
             </SettingsRow>
             <SettingsRow title="提醒时间" description="当天提醒的发送时间。" control={<input className="cwb-settings-time" type="time" value={settings.reminderTime || TIME_DEFAULTS.reminderTime} onChange={event => patch('reminderTime', event.target.value)} aria-label="本机提醒时间" />} />
+            <SettingsRow title="上传后自动识别" description="打开后，往工作台拖入新材料会自动开始识别建档，不用再点按钮。所有识别都进同一个「工作台总控」对话，你可以随时回去看它做过什么。">
+              <label className="cwb-settings-switch" aria-label="启用上传后自动识别">
+                <input type="checkbox" checked={settings.autoIntake !== false} onChange={event => patch('autoIntake', event.target.checked)} />
+                <span aria-hidden="true" />
+              </label>
+            </SettingsRow>
 
-            <div className="cwb-settings-group-title cwb-settings-group-title--spaced">每日汇总</div>
-            <SettingsRow title="汇总草稿生成时间" description="每天到这个时间，按当天已记录的案件进展生成一份草稿。" control={<input className="cwb-settings-time" type="time" value={settings.dailySummaryTime || TIME_DEFAULTS.dailySummaryTime} onChange={event => patch('dailySummaryTime', event.target.value)} aria-label="每日进度汇总时间" />} />
-            <div className="cwb-settings-hint"><span aria-hidden="true">ⓘ</span> 草稿生成后，点页面右上角「待核对」打开；也可进入「材料」页查看「待确认预览」。飞书尚未接入，确认只会标记为已核对并留在本机，不会发送。</div>
           </div>}
 
           {pane === 'data' && <div className="cwb-settings-group" aria-label="数据与备份">
@@ -224,13 +227,7 @@ export function Settings({ pickDirectory }) {
 
           {pane === 'connections' && <div className="cwb-settings-group" aria-label="外部服务连接状态">
             <div className="cwb-settings-group-title">连接状态</div>
-            <SettingsRow
-              title="飞书汇总发送"
-              description="当前没有飞书连接。每日汇总会先作为本机草稿供你查看、编辑和核对；这里的确认不会发送消息。"
-              control={<span className="cwb-settings-status is-muted">尚未连接</span>}
-            />
             <SettingsRow title="AI 模型" description="模型由当前 Harness 会话选择和管理；工作台没有单独的模型设置，也不会覆盖当前会话的选择。" control={<span className="cwb-settings-status">由 Harness 管理</span>} />
-            <div className="cwb-settings-hint"><span aria-hidden="true">ⓘ</span> 飞书接入完成后，才会提供接收目标和发送状态配置。</div>
           </div>}
         </section>
 

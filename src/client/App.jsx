@@ -41,7 +41,7 @@ const PAGES = { overview: Overview, tasks: Tasks, cases: Cases, calendar: Calend
  * `act` reports failures and tells the user when a change is waiting for
  * confirmation instead of being applied.
  */
-export function useWorkbenchController({ onNeedsConfirmation, onCaseChat, pickDirectory, ensureCaseWorkspace } = {}) {
+export function useWorkbenchController({ onNeedsConfirmation, onCaseChat, pickDirectory, ensureCaseWorkspace, onIntakeChat } = {}) {
   const wb = useWorkbench()
   const [route, setRoute] = useState(() => history.state?.workbench || { tab: 'overview', params: {} })
   const [toast, setToast] = useState(null)
@@ -84,21 +84,39 @@ export function useWorkbenchController({ onNeedsConfirmation, onCaseChat, pickDi
     setRoute(next)
   } }), [onCaseChat])
   const context = useMemo(
-    () => (wb.state ? { state: wb.state, today: todayDay(), nav, act, notify, route, onCaseChat, pickDirectory, ensureCaseWorkspace } : null),
-    [wb.state, nav, act, notify, route, onCaseChat, pickDirectory, ensureCaseWorkspace],
+    () => (wb.state ? { state: wb.state, today: todayDay(), nav, act, notify, route, onCaseChat, pickDirectory, ensureCaseWorkspace, onIntakeChat } : null),
+    [wb.state, nav, act, notify, route, onCaseChat, pickDirectory, ensureCaseWorkspace, onIntakeChat],
   )
   return { wb, route, context, toast }
 }
 
 /** The main-area page registered in the Harness `main` slot. */
-export function MainPage({ onCaseChat, pickDirectory, ensureCaseWorkspace }) {
+export function MainPage({ onCaseChat, pickDirectory, ensureCaseWorkspace, onIntakeChat }) {
   const scheme = useScheme()
   const [themeMode, setThemeMode] = useThemeMode()
   const previewMode = isPreviewMode()
   const bodyRef = useRef(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const openDrawer = useCallback(() => setDrawerOpen(true), [])
-  const { wb, route, context, toast } = useWorkbenchController({ onNeedsConfirmation: openDrawer, onCaseChat, pickDirectory, ensureCaseWorkspace })
+  const { wb, route, context, toast } = useWorkbenchController({ onNeedsConfirmation: openDrawer, onCaseChat, pickDirectory, ensureCaseWorkspace, onIntakeChat })
+  // Auto-intake: when new unassigned materials appear and the user has not
+  // turned it off, start the识别 conversation instead of waiting for a click.
+  const unfiledCount = wb.state ? wb.state.documents.filter(doc => !doc.caseId).length : 0
+  const pendingIntake = wb.state ? wb.state.cases.filter(item => item.intakeState === 'pending').length : 0
+  const needsIntake = unfiledCount + pendingIntake
+  const autoIntakeRef = useRef({ count: null, last: 0 })
+  useEffect(() => {
+    if (!wb.state || !onIntakeChat) return undefined
+    const previous = autoIntakeRef.current.count
+    autoIntakeRef.current.count = needsIntake
+    if (previous === null || needsIntake <= previous) return undefined
+    if (wb.state.settings?.autoIntake === false) return undefined
+    const now = Date.now()
+    if (now - autoIntakeRef.current.last < 60_000) return undefined
+    autoIntakeRef.current.last = now
+    const timer = setTimeout(() => { Promise.resolve(onIntakeChat()).catch(() => {}) }, 1500)
+    return () => clearTimeout(timer)
+  }, [needsIntake, onIntakeChat, wb.state?.settings?.autoIntake])
   useEffect(() => { bodyRef.current?.scrollTo(0, 0) }, [route.tab])
 
   useEffect(() => {
@@ -111,7 +129,7 @@ export function MainPage({ onCaseChat, pickDirectory, ensureCaseWorkspace }) {
   }, [drawerOpen])
 
   const parts = dayParts(todayDay())
-  const pending = wb.state ? wb.state.previews.filter(item => item.status === 'pending' && ['documentExtraction', 'dailyFeishu'].includes(item.kind)).length : 0
+  const pending = wb.state ? wb.state.previews.filter(item => item.status === 'pending' && item.kind === 'documentExtraction').length : 0
   const Page = PAGES[route.tab]
 
   return (
@@ -157,7 +175,7 @@ export function MainPage({ onCaseChat, pickDirectory, ensureCaseWorkspace }) {
               <aside className="cwb-drawer" aria-label="待确认事项">
                 <header className="cwb-drawer-head">
                   <h2>待确认</h2>
-                  <span className="cwb-section-note">文书提取和每日进度汇总由你核对</span>
+                  <span className="cwb-section-note">文书提取草稿由你核对</span>
                   <span className="cwb-spacer" />
                   <button type="button" className="cwb-btn cwb-btn--ghost cwb-btn--small" onClick={() => setDrawerOpen(false)} aria-label="关闭待确认面板">关闭</button>
                 </header>

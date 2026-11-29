@@ -65,44 +65,32 @@ function DocumentExtractionBody({ preview }) {
   </div>
 }
 
-function DailySummaryBody({ preview }) {
-  const { act } = useWb()
-  return <div className="cwb-preview-details">
-    <p>日期：{preview.summaryDate} · 汇总文字仅包含案件进度，不附加文件或个人任务列表。</p>
-    <label className="cwb-field">汇总内容<textarea rows="8" value={preview.summary} onChange={event => act('updatePreview', { id: preview.id, patch: { summary: event.target.value } })} /></label>
-    <p className="cwb-calendar-hint">{preview.connectionStatus || '飞书尚未接入'}。确认后只会标记为已核对并保存在本机，不会发送到飞书。</p>
-  </div>
-}
-
-const Body = { documentExtraction: DocumentExtractionBody, dailyFeishu: DailySummaryBody }
+const Body = { documentExtraction: DocumentExtractionBody }
 
 export function PreviewCard({ preview }) {
   const { state, act } = useWb()
   const [busy, setBusy] = useState(false)
   const CurrentBody = Body[preview.kind]
-  const confirmOperation = preview.kind === 'dailyFeishu' ? 'confirmDailySummary' : 'confirmPreview'
   const settle = async op => {
     setBusy(true)
     const caseName = state.cases.find(item => item.id === preview.caseId)?.shortName
-    const success = op !== confirmOperation
+    const success = op !== 'confirmPreview'
       ? `已放弃「${preview.fileName || preview.title}」的待核对草稿`
-      : preview.kind === 'dailyFeishu'
-        ? `「${preview.title}」已核对并留存在本机，未发送到飞书`
-        : `已核对并应用「${preview.fileName}」${caseName ? ` · ${caseName}` : ''}`
+      : `已核对并应用「${preview.fileName}」${caseName ? ` · ${caseName}` : ''}`
     await act(op, { id: preview.id }, { success })
     setBusy(false)
   }
   return <article className="cwb-preview">
-    <header className="cwb-preview-head"><Stamp tone="alert" dashed>待核对</Stamp><span className="cwb-preview-kind">{preview.kind === 'dailyFeishu' ? '每日进度汇总' : KIND_NAMES[preview.documentKind]}</span><h3>{preview.title}</h3></header>
+    <header className="cwb-preview-head"><Stamp tone="alert" dashed>待核对</Stamp><span className="cwb-preview-kind">{KIND_NAMES[preview.documentKind]}</span><h3>{preview.title}</h3></header>
     <div className="cwb-preview-meta">{preview.caseId && <CaseLink caseId={preview.caseId} />}<span>来源：{preview.fileName || '工作台进度记录'} · {preview.createdAt.replace('T', ' ')}</span></div>
     <div className="cwb-preview-body">{CurrentBody ? <CurrentBody preview={preview} /> : <p className="cwb-muted">没有可显示的核对内容。</p>}</div>
-    <footer className="cwb-preview-foot"><button type="button" className="cwb-btn cwb-btn--ghost" disabled={busy} onClick={() => settle('dismissPreview')}>放弃草稿</button><button type="button" className="cwb-btn cwb-btn--accent" disabled={busy || !CurrentBody} onClick={() => settle(confirmOperation)}>{preview.kind === 'dailyFeishu' ? '确认并留存' : '确认并应用'}</button></footer>
+    <footer className="cwb-preview-foot"><button type="button" className="cwb-btn cwb-btn--ghost" disabled={busy} onClick={() => settle('dismissPreview')}>放弃草稿</button><button type="button" className="cwb-btn cwb-btn--accent" disabled={busy || !CurrentBody} onClick={() => settle('confirmPreview')}>确认并应用</button></footer>
   </article>
 }
 
 export function PendingList({ emptyText = '没有待核对事项。' }) {
   const { state } = useWb()
-  const pending = state.previews.filter(item => item.status === 'pending' && ['documentExtraction', 'dailyFeishu'].includes(item.kind))
+  const pending = state.previews.filter(item => item.status === 'pending' && item.kind === 'documentExtraction')
   if (pending.length === 0) return <div className="cwb-empty">{emptyText}</div>
   return <div className="cwb-preview-list">{pending.map(preview => <PreviewCard key={preview.id} preview={preview} />)}</div>
 }

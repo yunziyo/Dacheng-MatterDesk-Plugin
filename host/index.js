@@ -134,6 +134,9 @@ async function handle(ctx, store, req, res) {
  */
 export function apply(ctx) {
   const runRoot = fileURLToPath(new URL('../.run/', import.meta.url))
+  // Records each time the Host half loads, so a reload (or the next restart)
+  // can be told apart from a stale bundle.
+  try { appendFileSync(new URL('../.run/host-loaded.log', import.meta.url), `${new Date().toISOString()} pid=${process.pid}\n`) } catch {}
   const sampleRoot = join(runRoot, 'cases')
   const store = createStore({ persistPath: join(runRoot, 'workbench-state.json'), fileRoot: join(runRoot, 'files') })
   for (const item of store.snapshot().state.cases) {
@@ -142,7 +145,6 @@ export function apply(ctx) {
   }
   const summarizeMissedDay = () => {
     try {
-      store.ensureDailySummary()
       if (process.platform === 'darwin') store.deliverReminders(row => {
         const script = 'on run argv\n display notification (item 1 of argv) with title "案件工作台"\nend run'
         execFileSync('/usr/bin/osascript', ['-e', script, row.title + ' · ' + row.date], { timeout: 3000 })

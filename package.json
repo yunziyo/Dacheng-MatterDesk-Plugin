@@ -21,7 +21,7 @@
   ],
   "scripts": {
     "build": "node build.mjs",
-    "check": "node scripts/check-store.mjs && node scripts/check-tools.mjs && node scripts/check-file-drop.mjs && node scripts/check-backfill.mjs && node scripts/check-interpret.mjs"
+    "check": "node scripts/check-store.mjs && node scripts/check-tools.mjs && node scripts/check-file-drop.mjs && node scripts/check-backfill.mjs && node scripts/check-bind.mjs && node scripts/check-interpret.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": "^0.2.2-rc.1"

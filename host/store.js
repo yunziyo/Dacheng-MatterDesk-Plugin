@@ -4,7 +4,7 @@
  * atomic rename and recorded as bounded before/after snapshots for undo/redo.
  */
 import {
-  closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, rmSync, statSync, unlinkSync,
+  closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync,
   readFileSync, renameSync, writeFileSync,
 } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -18,10 +18,10 @@ import { createSampleState } from './sample-data.js'
 
 export class WorkbenchError extends Error {}
 
-const USER_ONLY = new Set(['confirmPreview', 'dismissPreview', 'confirmDailySummary', 'setDeadlineStatus', 'restoreBackup', 'resetSample'])
+const USER_ONLY = new Set(['confirmPreview', 'dismissPreview', 'setDeadlineStatus', 'restoreBackup', 'resetSample'])
 const STAGES = ['仲裁', '一审', '二审', '再审', '执行', '非诉']
-const CASE_LIFECYCLE_STATUSES = ['待开始', '办理中', '已结案', '已归档']
-const CASE_LIFECYCLE_MIGRATION_VERSION = 1
+const CASE_LIFECYCLE_STATUSES = ['办理中', '已结案', '已归档']
+const CASE_LIFECYCLE_MIGRATION_VERSION = 2
 const CATEGORIES = ['项目材料', '授权委托材料', '法院文件', '立案材料', '庭前补充材料', '庭前准备材料', '庭后补充材料']
 const DEFAULT_SETTINGS = {
   rootPath: '',
@@ -30,7 +30,7 @@ const DEFAULT_SETTINGS = {
   categoryMappings: {},
   reminderDays: [5, 1],
   reminderTime: '10:00',
-  dailySummaryTime: '18:00',
+  autoIntake: true,
 }
 const clone = value => JSON.parse(JSON.stringify(value))
 const pad = value => String(value).padStart(2, '0')
@@ -92,8 +92,17 @@ const ocrPdfText = file => {
       .map(page => runTool('tesseract', [join(outDir, page), '-', '-l', 'chi_sim+eng'])).join('\n\n')
   } finally { rmSync(outDir, { recursive: true, force: true }) }
 }
+const looksLikeFolderName = (item, folders) => {
+  const folder = folders?.[item?.id] || ''
+  if (!folder) return false
+  const base = basename(folder)
+  return (item.name === base || item.shortName === base) && !item.caseNo && !(item.client || []).length
+}
 const needsLifecycleMigration = state => state?.caseLifecycleStatusVersion !== CASE_LIFECYCLE_MIGRATION_VERSION
   || (Array.isArray(state?.cases) && state.cases.some(item => !CASE_LIFECYCLE_STATUSES.includes(item.lifecycleStatus)))
+  || (Array.isArray(state?.cases) && state.cases.some(item => !item.intakeState && looksLikeFolderName(item, state?.settings?.caseFolders)))
+  // Old saved states still carry the removed daily-summary previews.
+  || (Array.isArray(state?.previews) && state.previews.some(row => row.kind === 'dailyFeishu'))
 
 function normalizeState(input) {
   const state = input && typeof input === 'object' ? input : createSampleState()
@@ -109,6 +118,11 @@ function normalizeState(input) {
     // lifecycle from a case's current procedure or task state.
     lifecycleStatus: CASE_LIFECYCLE_STATUSES.includes(item.lifecycleStatus) ? item.lifecycleStatus : '办理中',
   }))
+  // Projects that were created straight from a folder still carry the folder
+  // name: mark them for identification by the agent.
+  for (const item of state.cases) {
+    if (!item.intakeState && looksLikeFolderName(item, state.settings.caseFolders)) item.intakeState = 'pending'
+  }
   state.caseLifecycleStatusVersion = CASE_LIFECYCLE_MIGRATION_VERSION
   state.completions = Array.isArray(state.completions) ? state.completions : state.tasks.filter(task => task.status === '已完成' && task.completedAt).map(task => ({ id: `done-${task.id}`, taskId: task.id, caseId: task.caseId, day: task.completedAt }))
   state.events = [] // the old Outlook entries were fixtures, not connected calendar records
@@ -125,8 +139,18 @@ function normalizeState(input) {
       waitingOn: task.waitingOn || (task.status === '进行中·待对方反馈' ? (task.counterpart || '对方反馈') : task.status === '在途待接收' ? (task.counterpart || '材料签收') : ''),
     }
   })
-  state.worklog = state.worklog.map(entry => ({ ...entry, source: '工作台' }))
+  state.worklog = state.worklog.map(entry => {
+    // Older folder-binding entries described the file mechanics; rewrite them
+    // to the outcome (a case was registered) so the daily digest reads right.
+    const text = String(entry.text || '')
+    const folder = /^项目文件夹为 .*?，(\d+) 份材料已指向原文件$/.exec(text)
+    const backfill = /^补档：从工作台收件区整理 (\d+) 个文件到 .*$/.exec(text)
+    const rewritten = folder ? `整理 ${folder[1]} 份材料` : backfill ? `整理 ${backfill[1]} 份材料到本案` : text
+    return { ...entry, source: '工作台', ...(rewritten !== text ? { text: rewritten } : {}) }
+  })
   state.documents = state.documents.map(doc => ({ extractionStatus: '未识别', archiveStatus: '仅保存在工作台', ...doc, documentType: doc.documentType || doc.type || '', relativePath: doc.relativePath || doc.name || '' }))
+  // The daily-summary previews are gone; drop any left in a saved state file.
+  state.previews = state.previews.filter(preview => preview.kind !== 'dailyFeishu')
   delete state.storageError
   state.changeLog = []
   return state
@@ -144,7 +168,9 @@ function withoutViewState(state) {
 function summarize(op, args, result) {
   const task = args.id ? `「${args.title ?? args.text ?? args.id}」` : ''
   const map = {
-    addTask: `新建任务「${args.title}」`, createCase: `新建项目「${args.name}」`, addHearing: `登记开庭日期「${args.date}」`, editTask: `修改任务${task}`, editCase: '修改案件资料',
+    addTask: `新建任务「${args.title}」`, createCase: `新建项目「${args.name}」`, addHearing: `登记开庭日期「${args.date}」`, editTask: `修改任务${task}`, editCase: '修改案件资料', assignDocumentsToCase: `把 ${Array.isArray(args.documentIds) ? args.documentIds.length : 0} 份材料归入项目`,
+    intakeDocument: `归入「${args.documentId}」并生成提取草稿`,
+    completeCaseIntake: '完成案件识别',
     createCaseStage: `为案件「${args.caseId}」新增${args.stage || ''}阶段`, editCaseStage: `修改程序阶段「${args.stageId}」`,
     completeTask: `完成任务 ${task}`, reopenTask: `恢复任务 ${task}`,
     scheduleTask: `安排任务「${args.title ?? args.id}」`, moveTaskSchedule: `调整执行时间 ${task}`,
@@ -160,8 +186,7 @@ function summarize(op, args, result) {
     backfillFolderIntake: `按文件夹补档：${result?.cases?.length ?? 0} 个项目、${result?.copied ?? 0} 个文件`,
     archiveDocument: `归档文件「${args.id}」`, retryArchiveDocument: `重试文件归档「${args.id}」`,
     startDocumentExtraction: `保存文书提取草稿`, confirmPreview: `确认并应用文书提取结果`,
-    dismissPreview: '放弃文书提取草稿', createDailySummary: '生成每日进度汇总',
-    confirmDailySummary: '确认每日进度汇总', setDeadlineStatus: '更新期限核对状态', completeDeadline: `结清期限「${args.id}」`, renewPreservation: `保全续封「${args.id}」`,
+    dismissPreview: '放弃文书提取草稿', setDeadlineStatus: '更新期限核对状态', completeDeadline: `结清期限「${args.id}」`, renewPreservation: `保全续封「${args.id}」`,
     setCaseLifecycleStatus: `案件状态：${result?.oldStatus || '未知'} → ${result?.newStatus || args.status || '未知'}`,
   }
   return map[op] ?? op
@@ -224,6 +249,64 @@ export function createStore(options = {}) {
   }
   const caseLabel = caseId => state.cases.find(item => item.id === caseId)?.shortName ?? '未关联案件'
   const addLog = (caseId, message, source = '工作台', metadata = {}) => state.worklog.unshift({ id: idOf('w'), at: stamp(), caseId: caseId ?? null, text: message, source, ...metadata })
+
+  /**
+   * Re-point a case's archived materials at the same files inside a newly bound
+   * directory, so binding a real folder does not leave rows pointing at an old
+   * copy. Files that cannot be matched keep their current path.
+   */
+  const repointArchived = (caseId, fromDir, toDir) => {
+    let repointed = 0
+    let kept = 0
+    if (!fromDir || !toDir || resolve(fromDir) === resolve(toDir)) return { repointed, kept }
+    for (const doc of state.documents) {
+      if (doc.caseId !== caseId || !doc.archivedPath) continue
+      const rel = relative(resolve(fromDir), doc.archivedPath)
+      const inside = rel && !rel.startsWith('..') && !isAbsolute(rel)
+      if (!inside) { kept += 1; continue }
+      const parts = rel.split('/')
+      const candidates = [join(toDir, rel)]
+      // Older copies sat under a dated intake folder, sometimes nested under a
+      // folder named after the case; try the file's own structure without it.
+      if (parts.length > 1 && /^\d{4}-\d{2}-\d{2}-收件-/.test(parts[0])) candidates.push(join(toDir, ...parts.slice(1)))
+      if (parts.length > 2) candidates.push(join(toDir, ...parts.slice(2)))
+      const hit = candidates.find(candidate => existsSync(candidate))
+      if (!hit) { kept += 1; continue }
+      doc.archivedPath = hit
+      doc.archiveOwned = false
+      doc.archiveStatus = '已绑定项目文件夹'
+      repointed += 1
+    }
+    return { repointed, kept }
+  }
+
+  /**
+   * When a folder is bound, adopt every material that was captured from that
+   * folder earlier but is still unassigned (or parked on a wrong case). The
+   * record is re-homed and, when the real file exists under the bound folder,
+   * pointed at it without copying. Old-style drops kept the folder name as the
+   * first path segment; new-style drops bind directly and are untouched here.
+   */
+  const adoptFolderMaterials = (caseId, folderName, caseDir) => {
+    const prefix = safeSegment(folderName)
+    let adopted = 0
+    let pointed = 0
+    let kept = 0
+    for (const doc of state.documents) {
+      const parts = safeRelativeParts(doc.relativePath || '')
+      if (parts[0] !== prefix) continue
+      if (doc.caseId !== caseId) { doc.caseId = caseId; adopted += 1 }
+      const target = join(caseDir, ...parts.slice(1))
+      if (existsSync(target) && statSync(target).isFile()) {
+        doc.archivedPath = target
+        doc.archiveOwned = false
+        doc.archiveStatus = '已绑定项目文件夹'
+        pointed += 1
+      } else if (!doc.archivedPath) { kept += 1 }
+    }
+    return { adopted, pointed, kept }
+  }
+
   const completionLogFor = taskId => state.worklog.find(entry => entry.taskId === taskId && entry.kind === 'task_completion')
   const completeLinkedDeadlines = taskId => {
     for (const deadline of state.deadlines) {
@@ -728,13 +811,38 @@ export function createStore(options = {}) {
         caseNo: nonLitigation ? '' : String(caseNo || '').trim(), plaintiff: nonLitigation ? '' : String(plaintiff || '').trim(), defendant: nonLitigation ? '' : String(defendant || '').trim(),
         ourSide: nonLitigation ? '' : String(ourSide || '').trim(), client: tags(client, '委托方'), counterparties: tags(counterparties, '相对方'), serviceScope: tags(serviceScope, '服务事项'),
         court: String(court || '').trim(), lawyer: '本人', stage: String(stage || (nonLitigation ? '非诉' : '立案准备')),
-        kind: nonLitigation ? '非诉' : '诉讼', lifecycleStatus: '待开始', folders: [], createdAt: stamp(),
+        kind: nonLitigation ? '非诉' : '诉讼', lifecycleStatus: '办理中', folders: [], createdAt: stamp(),
       }
       item.demoWorkspacePath = join(fileRoot, 'case-workspaces', item.id)
       mkdirSync(item.demoWorkspacePath, { recursive: true })
       state.cases.unshift(item)
       if (plaintiff || defendant) addLog(item.id, '接到委托，开始建案')
       return { created: true, caseId: item.id, name: item.name }
+    },
+
+    completeCaseIntake({ caseId }) {
+      const item = get('cases', caseId, '案件')
+      item.intakeState = 'identified'
+      addLog(item.id, '完成案件识别：名称与当事人已核对', '工作台', { kind: 'progress' })
+      return { caseId: item.id, intakeState: item.intakeState }
+    },
+
+    assignDocumentsToCase({ caseId, documentIds = [] }) {
+      const item = get('cases', caseId, '案件')
+      if (!Array.isArray(documentIds) || documentIds.length === 0) throw new WorkbenchError('请提供要归入本案的材料 ID')
+      const assigned = []
+      for (const id of documentIds) {
+        const doc = state.documents.find(row => row.id === String(id))
+        if (!doc) continue
+        if (doc.caseId !== item.id) {
+          doc.caseId = item.id
+          if (doc.archiveStatus === '待确认案件') doc.archiveStatus = '待归档'
+        }
+        assigned.push(doc.id)
+      }
+      if (!assigned.length) throw new WorkbenchError('没有找到可归入的材料')
+      addLog(item.id, `归入 ${assigned.length} 份材料`, '工作台', { kind: 'progress' })
+      return { caseId: item.id, assigned: assigned.length }
     },
 
     editCase({ id, patch = {} }) {
@@ -756,7 +864,7 @@ export function createStore(options = {}) {
 
     setCaseLifecycleStatus({ id, status }) {
       const item = get('cases', id, '案件')
-      if (!CASE_LIFECYCLE_STATUSES.includes(status)) throw new WorkbenchError('案件状态只能是待开始、办理中、已结案或已归档')
+      if (!CASE_LIFECYCLE_STATUSES.includes(status)) throw new WorkbenchError('案件状态只能是办理中、已结案或已归档')
       const oldStatus = item.lifecycleStatus || '办理中'
       item.lifecycleStatus = status
       return { updated: oldStatus !== status, caseId: item.id, oldStatus, newStatus: status }
@@ -852,13 +960,13 @@ export function createStore(options = {}) {
     },
 
     updateSettings({ patch = {} }) {
-      const allowed = ['rootPath', 'caseFolders', 'stageMappings', 'categoryMappings', 'reminderDays', 'reminderTime', 'dailySummaryTime', 'desktopReminders', 'feishuTarget', 'model']
+      const allowed = ['rootPath', 'caseFolders', 'stageMappings', 'categoryMappings', 'reminderDays', 'reminderTime', 'desktopReminders', 'feishuTarget', 'model', 'autoIntake']
       const clean = {}
       for (const key of allowed) if (patch[key] !== undefined) clean[key] = patch[key]
       const next = { ...state.settings, ...clean }
       if (next.rootPath && !isAbsolute(next.rootPath)) throw new WorkbenchError('案件根目录请填写绝对路径')
       for (const path of Object.values(next.caseFolders ?? {})) if (path && !isAbsolute(path)) throw new WorkbenchError('每案文件夹请填写绝对路径')
-      if (!/^\d{2}:\d{2}$/.test(next.reminderTime) || !/^\d{2}:\d{2}$/.test(next.dailySummaryTime)) throw new WorkbenchError('时间格式应为 HH:mm')
+      if (!/^\d{2}:\d{2}$/.test(next.reminderTime)) throw new WorkbenchError('时间格式应为 HH:mm')
       if (!Array.isArray(next.reminderDays) || next.reminderDays.some(value => !Number.isInteger(value) || value < 0 || value > 90)) throw new WorkbenchError('提醒提前天数应在 0 到 90 天之间')
       state.settings = next
       return { saved: true }
@@ -884,9 +992,9 @@ export function createStore(options = {}) {
      * folder is the single source of truth for the case.
      */
     prepareFolderImport({ folderName, caseName = '', caseId = null, rootPath = '', folderPath = '', kind = '诉讼' }) {
-      const label = text(folderName || caseName, '文件夹名称')
+      const providedFolder = folderPath && isAbsolute(String(folderPath)) && existsSync(folderPath) && statSync(folderPath).isDirectory() ? realpathSync(folderPath) : ''
+      const label = text(folderName || caseName || (providedFolder ? basename(providedFolder) : ''), '文件夹名称')
       const safeName = safeSegment(label)
-      const providedFolder = folderPath && isAbsolute(String(folderPath)) && existsSync(folderPath) && statSync(folderPath).isDirectory() ? resolve(folderPath) : ''
       let root = state.settings.rootPath
       if (!root && !providedFolder) {
         if (!rootPath) throw new WorkbenchError('首次从文件夹收件需要先选择案卷根目录')
@@ -899,27 +1007,46 @@ export function createStore(options = {}) {
         item = {
           id: idOf('case'), name: text(caseName || label, '项目名称'), shortName: (caseName || label).slice(0, 18),
           caseNo: '', plaintiff: '', defendant: '', ourSide: '', client: [], counterparties: [], serviceScope: [],
-          court: '', lawyer: '本人', stage: kind === '非诉' ? '非诉' : '立案准备', kind: kind === '非诉' ? '非诉' : '诉讼', lifecycleStatus: '待开始',
+          court: '', lawyer: '本人', stage: kind === '非诉' ? '非诉' : '立案准备', kind: kind === '非诉' ? '非诉' : '诉讼', lifecycleStatus: '办理中',
           folders: [], createdAt: stamp(), demoWorkspacePath: '',
         }
         state.cases.unshift(item)
         createdCase = true
+        item.intakeState = 'pending'
       }
-      let caseDir = state.settings.caseFolders?.[item.id] || ''
+      // A dropped folder whose path is known is bound in place, even when the
+      // case used to point at a copy: the real folder wins.
+      const resolvedProvided = providedFolder && basename(providedFolder) === safeName
+        ? providedFolder
+        : providedFolder && existsSync(join(providedFolder, safeName)) && statSync(join(providedFolder, safeName)).isDirectory()
+          ? join(providedFolder, safeName)
+          : providedFolder
+      const previousDir = state.settings.caseFolders?.[item.id] || item.demoWorkspacePath || ''
+      let caseDir = resolvedProvided || previousDir
       if (!caseDir) {
-        if (providedFolder) {
-          caseDir = providedFolder
-        } else {
-          caseDir = join(root, safeSegment(item.shortName || item.name || safeName))
-          if (!insideDirectory(root, caseDir)) throw new WorkbenchError('案卷位置超出了所选根目录')
-          mkdirSync(caseDir, { recursive: true })
-        }
+        const dirName = safeSegment(item.shortName || item.name || safeName)
+        caseDir = basename(root) === dirName ? root : join(root, dirName)
+        if (!insideDirectory(root, caseDir)) throw new WorkbenchError('案卷位置超出了所选根目录')
+        mkdirSync(caseDir, { recursive: true })
       }
       if (!state.settings.rootPath && root) state.settings.rootPath = root
       state.settings.caseFolders = { ...(state.settings.caseFolders ?? {}), [item.id]: caseDir }
       item.demoWorkspacePath = caseDir
       item.folders = [{ path: caseDir, kind: 'local', primary: true }]
-      return { caseId: item.id, caseShortName: item.shortName, caseDir, createdCase, rootPath: root || '', boundExistingFolder: Boolean(providedFolder) }
+      const { repointed, kept } = repointArchived(item.id, previousDir, caseDir)
+      const adoption = resolvedProvided ? adoptFolderMaterials(item.id, label, caseDir) : { adopted: 0, pointed: 0, kept: 0 }
+      const moved = repointed + adoption.pointed
+      const rebound = Boolean(previousDir && resolve(previousDir) !== resolve(caseDir))
+      // Describe the outcome (a case was registered / rebound), not the file
+      // mechanics behind it.
+      const action = createdCase ? '登记新案件' : rebound ? '改绑项目文件夹' : ''
+      const note = [action, moved ? `整理 ${moved} 份材料` : ''].filter(Boolean).join('，')
+      if (note) addLog(item.id, note, '工作台', { kind: 'progress' })
+      return {
+        caseId: item.id, caseShortName: item.shortName, caseDir, createdCase,
+        rootPath: root || '', boundExistingFolder: Boolean(resolvedProvided),
+        previousDir, repointed, adopted: adoption.adopted, pointed: adoption.pointed, keptDocuments: kept + adoption.kept,
+      }
     },
 
     /**
@@ -1130,7 +1257,7 @@ export function createStore(options = {}) {
             report.failures.push(`${folder}/${doc.name}：${error.message}`)
           }
         }
-        addLog(binding.caseId, `补档：从工作台收件区整理 ${entry.copied} 个文件到 ${binding.caseDir}`, '工作台', { kind: 'progress' })
+        addLog(binding.caseId, `整理 ${entry.copied} 份材料到本案`, '工作台', { kind: 'progress' })
         report.cases.push(entry)
       }
       return report
@@ -1252,13 +1379,25 @@ export function createStore(options = {}) {
       return { previewId: preview.id, needsConfirmation: true }
     },
 
+    /**
+     * One call for a document the agent has already read: file it under the
+     * case it belongs to and create the pending extraction draft. The draft
+     * still needs the user's confirmation before hearings, deadlines or
+     * preservation records are written.
+     */
+    intakeDocument({ documentId, caseId = null, kind, extracted = {}, sourceOperationId = '' }) {
+      const document = get('documents', documentId, '文件')
+      const targetCaseId = caseId || document.caseId || null
+      if (!targetCaseId) throw new WorkbenchError('请先确定这份材料属于哪个项目')
+      get('cases', targetCaseId, '案件')
+      const moved = document.caseId === targetCaseId ? 0 : ops.assignDocumentsToCase({ caseId: targetCaseId, documentIds: [documentId] }).assigned
+      const draft = ops.startDocumentExtraction({ documentId, caseId: targetCaseId, kind, extracted, sourceOperationId })
+      return { caseId: targetCaseId, assigned: moved, previewId: draft.previewId, duplicate: Boolean(draft.duplicate), needsConfirmation: true }
+    },
+
     updatePreview({ id, patch = {} }) {
       const preview = get('previews', id, '待确认结果')
       if (preview.status !== 'pending') throw new WorkbenchError('这条结果不可编辑')
-      if (preview.kind === 'dailyFeishu') {
-        if (typeof patch.summary === 'string') preview.summary = patch.summary
-        return { updated: true }
-      }
       if (preview.kind !== 'documentExtraction') throw new WorkbenchError('这类结果不可编辑')
       if (patch.caseId !== undefined) { if (patch.caseId) get('cases', patch.caseId, '案件'); preview.caseId = patch.caseId || null }
       if (patch.hearingTargetId !== undefined) preview.hearingTargetId = patch.hearingTargetId || null
@@ -1352,7 +1491,7 @@ export function createStore(options = {}) {
           appealCaveat = candidate.caveats.join('；')
         }
         if (appealDate) {
-          state.deadlines.push({ id: idOf('dl'), caseId: caseItem.id, title: '上诉期届满', kind: '上诉期', date: appealDate, status: '待核实', basis: { servedDate, docDate: optionalDay(facts.docDate, '文书落款日期'), rule: appealRule, evidence: facts.evidence || '' }, note: appealCaveat || '确认后仍需核实期限依据' })
+          state.deadlines.push({ id: idOf('dl'), caseId: caseItem.id, title: '上诉期届满', kind: '上诉期', date: appealDate, status: '待核实', sourceDocumentId: document.id, basis: { servedDate, docDate: optionalDay(facts.docDate, '文书落款日期'), rule: appealRule, evidence: facts.evidence || '' }, note: appealCaveat || '确认后仍需核实期限依据' })
         }
       } else if (preview.documentKind === 'payment_notice') {
         const due = optionalDay(facts.paymentDeadline, '缴费截止日期')
@@ -1376,36 +1515,11 @@ export function createStore(options = {}) {
     dismissPreview({ id }) {
       const preview = get('previews', id, '待确认结果')
       if (preview.status !== 'pending') throw new WorkbenchError('这条结果已处理')
-      if (preview.kind !== 'documentExtraction') throw new WorkbenchError('每日汇总不能在这里放弃，请直接确认或忽略')
+      if (preview.kind !== 'documentExtraction') throw new WorkbenchError('这类结果不能在这里放弃')
       preview.status = 'dismissed'; preview.resolvedAt = stamp()
       const document = state.documents.find(row => row.id === preview.documentId)
       if (document) document.extractionStatus = '已放弃提取'
       return { dismissed: true }
-    },
-
-    createDailySummary() {
-      const summaryDate = dayShanghai()
-      const existing = state.previews.find(row => row.kind === 'dailyFeishu' && row.summaryDate === summaryDate)
-      if (existing) return { previewId: existing.id, duplicate: true }
-      const todayEntries = state.worklog.filter(row => row.at.slice(0, 10) === summaryDate)
-      const grouped = new Map()
-      for (const entry of todayEntries) {
-        const label = caseLabel(entry.caseId)
-        grouped.set(label, [...(grouped.get(label) ?? []), entry.text])
-      }
-      const summary = [...grouped.entries()].map(([label, items]) => `【${label}】\n${items.map(item => `- ${item}`).join('\n')}`).join('\n\n') || '今天没有案件进展记录。'
-      const preview = { id: idOf('pv'), kind: 'dailyFeishu', title: `案件进度汇总 · ${summaryDate}`, summaryDate, summary, status: 'pending', createdAt: stamp(), connectionStatus: '飞书尚未接入，仅生成本机草稿' }
-      state.previews.unshift(preview)
-      return { previewId: preview.id, entryCount: todayEntries.length, connectionStatus: preview.connectionStatus }
-    },
-
-    confirmDailySummary({ id }) {
-      const preview = get('previews', id, '每日汇总')
-      if (preview.kind !== 'dailyFeishu' || preview.status !== 'pending') throw new WorkbenchError('每日汇总已处理或不存在')
-      preview.status = 'confirmed'; preview.confirmedAt = stamp()
-      preview.deliveryStatus = '已核对并保留在本机，未发送至飞书'
-      state.syncLog.unshift({ id: idOf('sync'), at: stamp(), target: '本机（未发送至飞书）', summary: preview.title, status: preview.deliveryStatus })
-      return { confirmed: true, deliveryStatus: preview.deliveryStatus }
     },
 
     restoreBackup({ backup }) {
@@ -1565,13 +1679,6 @@ export function createStore(options = {}) {
         state = normalizeState(before); cursor = previousCursor; clearPendingFilePlan(); setChangeLog()
         throw new WorkbenchError(error?.message || '恢复失败，原数据已保留')
       }
-    },
-    ensureDailySummary() {
-      const p = shanghaiParts()
-      const [hour, minute] = state.settings.dailySummaryTime.split(':').map(Number)
-      if (Number(p.hour) * 60 + Number(p.minute) < hour * 60 + minute) return null
-      if (state.previews.some(row => row.kind === 'dailyFeishu' && row.summaryDate === dayShanghai())) return null
-      return this.run('createDailySummary', {}, 'system')
     },
   }
 }

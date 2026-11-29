@@ -11,7 +11,7 @@ const asAttachment = blob => ({
 
 /** One natural-language entry point used on the home page and inside a case. */
 export function CaptureComposer({ caseId = null, compact = false, value, onChange }) {
-  const { state, today, act, nav, notify, pickDirectory, ensureCaseWorkspace } = useWb()
+  const { state, today, act, nav, notify, pickDirectory, ensureCaseWorkspace, onIntakeChat } = useWb()
   const [internalText, setInternalText] = useState('')
   const text = value === undefined ? internalText : value
   const setText = next => { setInternalText(next); onChange?.(next) }
@@ -97,38 +97,73 @@ export function CaptureComposer({ caseId = null, compact = false, value, onChang
     })
     const outcome = []
     for (const group of groups.values()) {
-      const groupSourcePath = group.rows.find(row => row.sourcePath)?.sourcePath || ''
-      let prepared = await runOp('prepareFolderImport', { folderName: group.name, caseId: targetCaseId, kind: folderProjectKind, folderPath: groupSourcePath })
-      if (!prepared.ok && /根目录/.test(prepared.error || '') && pickDirectory) {
-        let picked = ''
-        try { picked = await pickDirectory() } catch (error) { notify(error.message, 'error') }
-        prepared = picked
-          ? await runOp('prepareFolderImport', { folderName: group.name, caseId: targetCaseId, rootPath: picked, kind: folderProjectKind, folderPath: groupSourcePath })
-          : { ok: false, error: '还没有选择案卷根目录，文件没有写入' }
+      const knownCase = targetCaseId
+        ? state.cases.find(item => item.id === targetCaseId)
+        : state.cases.find(item => item.name === group.name || item.shortName === group.name)
+      const boundDir = knownCase ? state.settings.caseFolders?.[knownCase.id] : ''
+      const copyIntoCase = Boolean(targetCaseId && boundDir)
+      let binding = boundDir && knownCase
+        ? { caseId: knownCase.id, caseShortName: knownCase.shortName, caseDir: boundDir, createdCase: false, boundExistingFolder: !copyIntoCase, previousWorkspaceId: knownCase.workspaceId || '' }
+        : null
+
+      if (!binding) {
+        // An unbound folder is bound where it lives: ask once, copy nothing.
+        const folderPath = await askFolder(`「${group.name}」所在的文件夹`)
+        if (!folderPath) { outcome.push({ ok: false, name: group.name, rows: group.rows, error: '没有选择文件夹，已跳过' }); continue }
+        const prepared = await runOp('prepareFolderImport', { folderName: group.name, caseId: targetCaseId, kind: folderProjectKind, folderPath })
+        if (!prepared.ok) { outcome.push({ ok: false, name: group.name, rows: group.rows, error: prepared.error }); continue }
+        binding = prepared.result
       }
-      if (!prepared.ok) { outcome.push({ ok: false, name: group.name, rows: group.rows, error: prepared.error }); continue }
-      const binding = prepared.result
-      let workspaceError = ''
+
+      const onProgress = (index, total) => setFeedback(`${copyIntoCase ? '正在复制' : '正在登记'}「${group.name}」${index}/${total}`)
+      let written = copyIntoCase
+        ? await importFolderFiles(group.rows, { caseId: binding.caseId, folderName: group.name, onProgress })
+        : await registerFolderFiles(group.rows, { caseId: binding.caseId, onProgress })
+
+      // The case may still point at a folder that has since moved or been
+      // deleted; ask where it lives now and bind there before giving up.
+      let rebound = false
+      if (!copyIntoCase && written.every(row => !row.ok) && pickDirectory) {
+        const folderPath = await askFolder(`「${group.name}」现在的位置`)
+        if (folderPath) {
+          const fixed = await runOp('prepareFolderImport', { folderName: group.name, caseId: binding.caseId, kind: folderProjectKind, folderPath })
+          if (fixed.ok) {
+            binding = { ...fixed.result, previousWorkspaceId: binding.previousWorkspaceId || '' }
+            rebound = true
+            written = await registerFolderFiles(group.rows, { caseId: binding.caseId, onProgress })
+          }
+        }
+      }
+
+      let workspaceNote = ''
       if (ensureCaseWorkspace) {
         try { await ensureCaseWorkspace(binding) }
-        catch (error) { workspaceError = error.message || 'Harness 工作区创建失败' }
+        catch (error) { workspaceNote = friendlyWorkspaceError(error) }
       }
-      const verb = binding.boundExistingFolder ? '正在登记' : '正在写入'
-      const onProgress = (index, total) => setFeedback(`${verb}「${group.name}」：${index}/${total}`)
-      const written = binding.boundExistingFolder
-        ? await registerFolderFiles(group.rows, { caseId: binding.caseId, onProgress })
-        : await importFolderFiles(group.rows, { caseId: binding.caseId, folderName: group.name, onProgress })
-      const failedFiles = group.rows.filter((_, index) => !written[index]?.ok)
+      const registered = written.filter(row => row.ok).length
       outcome.push({
-        ok: true, name: group.name, rows: group.rows, caseId: binding.caseId, caseShortName: binding.caseShortName,
-        caseDir: binding.caseDir, createdCase: binding.createdCase, boundExistingFolder: binding.boundExistingFolder,
-        workspaceReady: Boolean(ensureCaseWorkspace && !workspaceError), workspaceError,
-        written: written.filter(row => row.ok).length,
-        failed: failedFiles,
+        ok: registered > 0, name: group.name, rows: group.rows, caseId: binding.caseId, caseShortName: binding.caseShortName,
+        caseDir: binding.caseDir, createdCase: binding.createdCase, boundExistingFolder: !copyIntoCase,
+        copyIntoCase, rebound, repointed: binding.repointed || 0, workspaceNote,
+        written: registered,
+        failed: group.rows.filter((_, index) => !written[index]?.ok),
         failedErrors: written.filter(row => !row.ok).map(row => `${row.name}：${row.error}`),
+        error: registered ? '' : `没有在「${binding.caseDir}」里找到这些文件`,
       })
     }
     return outcome
+  }
+
+  const friendlyWorkspaceError = error => {
+    const message = String(error?.message || '')
+    if (/ENOENT|invalid-path|no such file|not a directory/i.test(message)) return 'Harness 工作区没有建立：这个文件夹当前不可用'
+    return 'Harness 工作区没有建立'
+  }
+
+  /** Ask for a folder on disk, reporting a cancelled or failed picker once. */
+  const askFolder = async (label = '文件夹') => {
+    if (!pickDirectory) return ''
+    try { return await pickDirectory() } catch (error) { notify(error.message, 'error'); return '' }
   }
 
   const submit = async (event, overrideCaseId = caseId) => {
@@ -150,10 +185,25 @@ export function CaptureComposer({ caseId = null, compact = false, value, onChang
         failedFolders = badRows.flatMap(row => row.rows)
         setFolderReceipts(okRows)
         setFiles([...failedFolders, ...failedFiles, ...pending])
-        const failedErrors = okRows.flatMap(row => row.failedErrors || [])
-        if (okRows.length) {
-          setFeedback(`${okRows.map(row => `「${row.name}」${row.createdCase ? '已新建项目，' : ''}${row.boundExistingFolder ? '已绑定原文件夹，' : ''}${row.workspaceReady ? '已创建 Harness 工作区，' : ''}${row.boundExistingFolder ? '登记' : '写入'} ${row.written} 个文件到 ${row.caseDir}${row.workspaceError ? `（工作区未创建：${row.workspaceError}）` : ''}`).join('；')}${failedErrors.length ? `；${failedErrors.length} 个文件未处理：${failedErrors.slice(0, 3).join('、')}` : ''}`)
+        const notes = okRows.map(row => {
+          const action = row.createdCase ? `已新建项目「${row.name}」` : row.rebound ? `已改绑「${row.caseShortName || row.name}」` : `已使用「${row.caseShortName || row.name}」`
+          const body = row.copyIntoCase ? `复制 ${row.written} 个文件到项目文件夹` : `登记 ${row.written} 个文件（未复制）`
+          const extra = [row.repointed ? `${row.repointed} 份旧材料已指向原文件` : '', row.workspaceNote].filter(Boolean).join('；')
+          return `${action}：${body}${extra ? `；${extra}` : ''}`
+        })
+        if (okRows.some(row => row.createdCase) && onIntakeChat) {
+          // A folder just became a project with a temporary name; let the AI read
+          // the materials and propose the real case name and parties.
+          setTimeout(() => { Promise.resolve(onIntakeChat()).catch(() => {}) }, 900)
+        }
+        if (notes.length) {
+          setFeedback(notes.join('｜'))
           if (okRows.some(row => row.createdCase)) notify(`已按文件夹建立项目：${okRows.map(row => `「${row.name}」`).join('、')}`)
+        }
+        if (badRows.length) {
+          const first = badRows[0]
+          setFeedback(current => `${current ? `${current}｜` : ''}「${first.name}」没有登记文件：${first.error}。把文件夹重新拖进来、选择它现在的位置即可改绑`)
+          notify(`「${first.name}」没有登记文件：${first.error}`, 'error')
         }
         if (badRows.length) notify(badRows.map(row => `「${row.name}」未写入：${row.error}`).join('；'), 'error')
         if (!message) return
@@ -234,8 +284,8 @@ export function CaptureComposer({ caseId = null, compact = false, value, onChang
         ? `已从 ${result.folders.map(name => `「${name}」`).join('、')} 读取 ${fileCount} 个文件`
         : `已添加 ${fileCount} 个文件`
       const errors = result.errors.slice(0, 3).join('；')
-      const willCreate = !caseId && folderCount ? `，点击“记录”会按文件夹名建立项目并写入案卷` : '，点击“记录”导入'
-      setFeedback(`${summary}${result.errors.length ? `；${result.errors.length} 项未读取：${errors}` : willCreate}`)
+      const willBind = folderCount ? `，点击“记录”会绑定这个文件夹（不复制文件）` : '，点击“记录”导入'
+      setFeedback(`${summary}${result.errors.length ? `；${result.errors.length} 项未读取：${errors}` : willBind}`)
     } catch (error) {
       setFeedback(error.message || '读取拖入内容失败')
     } finally { setReadingDrop(false) }
@@ -254,13 +304,13 @@ export function CaptureComposer({ caseId = null, compact = false, value, onChang
       </label>
     </form>
     {files.length > 0 && <div className="cwb-chat-files" aria-label={`已添加 ${files.length} 个文件`}><small>已添加 {files.length} 个文件</small>{attachmentGroups.map(group => <span key={group.key} title={group.display}>{group.display}<button type="button" aria-label={`移除${group.label}`} onClick={group.remove}>×</button></span>)}</div>}
-    {files.some(isFolderRow) && !caseId && <div className="cwb-folder-import-note"><span>按文件夹名称建立项目，并将副本归档到所选案卷根目录。</span><label>项目类型<select value={folderProjectKind} onChange={event => setFolderProjectKind(event.target.value)}><option value="诉讼">诉讼 / 仲裁</option><option value="非诉">非诉服务</option></select></label><small>保存时如尚未设置案卷根目录，会先让你选择位置；原文件夹不会移动。</small></div>}
+    {files.some(isFolderRow) && !caseId && <div className="cwb-folder-import-note"><span>按文件夹名称绑定本地项目文件夹，不复制文件；尚未绑定的项目会先让你选择这个文件夹在磁盘上的位置。</span><label>项目类型<select value={folderProjectKind} onChange={event => setFolderProjectKind(event.target.value)}><option value="诉讼">诉讼 / 仲裁</option><option value="非诉">非诉服务</option></select></label><small>原文件夹不会被移动或复制。需要异地副本时再单独归档。</small></div>}
     {feedback && <div className="cwb-chat-feedback" role="status">{feedback}
       {choices.length > 0 && <div className="cwb-chat-choices">{choices.map(item => <button type="button" key={item.id} onClick={() => { setChoices([]); submit(null, item.id) }}>{item.shortName} · {item.caseNo || item.stage}</button>)}</div>}
       {taskChoices.length > 0 && <div className="cwb-chat-choices">{taskChoices.map(item => <button type="button" key={item.id} onClick={async () => { const summary = `已完成「${item.title}」`; const result = await act('completeTask', { id: item.id }); keepReceipt(result, summary); if (result.ok) { setText(''); setTaskChoices([]); setFeedback('') } }}>{item.title}</button>)}</div>}
     </div>}
     {receipts.map(receipt => <div className="cwb-chat-receipt" key={receipt.changeId}><span>{receipt.message}</span>{receipt.documentId && !receipt.undone && <button type="button" onClick={() => openLocalFolder({documentId: receipt.documentId}, notify)}>打开所在文件夹</button>}{receipt.undone ? <small>已撤回</small> : <button type="button" onClick={() => undo(receipt)}>撤回这条</button>}</div>)}
-    {folderReceipts.map((receipt, index) => <div className="cwb-chat-receipt" key={`folder-${receipt.caseId}-${index}`}><span>{receipt.createdCase ? '已新建项目' : '已绑定项目'}「{receipt.name}」{receipt.workspaceReady ? ' · 已创建 Harness 工作区' : ''} · {receipt.written} 个文件写入 {receipt.caseDir}{receipt.workspaceError ? ` · 工作区创建失败：${receipt.workspaceError}` : ''}</span><button type="button" onClick={() => openLocalFolder({ caseId: receipt.caseId }, notify)}>打开项目文件夹</button><button type="button" onClick={() => nav.go('cases', { caseId: receipt.caseId })}>查看项目</button></div>)}
+    {folderReceipts.map((receipt, index) => <div className="cwb-chat-receipt" key={`folder-${receipt.caseId}-${index}`}><span title={receipt.caseDir}>{receipt.createdCase ? '新建项目' : '项目'}「{receipt.name}」· {receipt.boundExistingFolder ? `登记 ${receipt.written} 个文件，未复制` : `复制 ${receipt.written} 个文件`}{receipt.repointed ? ` · ${receipt.repointed} 份旧材料已指向原文件` : ''}{receipt.workspaceNote ? ` · ${receipt.workspaceNote}` : ''}</span><button type="button" onClick={() => openLocalFolder({ caseId: receipt.caseId }, notify)}>打开项目文件夹</button><button type="button" onClick={() => nav.go('cases', { caseId: receipt.caseId })}>查看项目</button></div>)}
     {!compact && <p className="cwb-chat-hint">支持明确的任务、日期/时段、等待跟进、项目进展和链接归档。复杂或含糊的表达会先问清；未接入的识别与下载能力不会冒充已完成。</p>}
   </section>
 }

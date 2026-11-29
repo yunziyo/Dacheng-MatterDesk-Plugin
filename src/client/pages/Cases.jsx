@@ -55,7 +55,7 @@ function CaseDrawer({ item, section, data, onClose }) {
             <div><dt>项目名称</dt><dd>{item.name}</dd></div>
             <div><dt>项目简称</dt><dd>{item.shortName || '尚未记录'}</dd></div>
             <div><dt>项目类型</dt><dd>{item.kind || item.projectType || (isDispute ? '争议解决' : '非诉服务')}</dd></div>
-            <div><dt>项目状态</dt><dd><select value={item.lifecycleStatus || '办理中'} onChange={event => act('setCaseLifecycleStatus', { id: item.id, status: event.target.value }, { success: `案件状态已改为「${event.target.value}」` })}>{['待开始', '办理中', '已结案', '已归档'].map(status => <option key={status} value={status}>{status}</option>)}</select></dd></div>
+            <div><dt>项目状态</dt><dd><select value={item.lifecycleStatus || '办理中'} onChange={event => act('setCaseLifecycleStatus', { id: item.id, status: event.target.value }, { success: `案件状态已改为「${event.target.value}」` })}>{['办理中', '已结案', '已归档'].map(status => <option key={status} value={status}>{status}</option>)}</select></dd></div>
             {item.lawyer && <div><dt>负责人</dt><dd>{item.lawyer}</dd></div>}
             {item.createdAt && <div><dt>建档时间</dt><dd>{String(item.createdAt).slice(0, 10)}</dd></div>}
           </dl>
@@ -234,7 +234,7 @@ export function Cases() {
       return !needle || searchable.includes(needle)
     })
   }, [state.cases, state.stages, query])
-  const statusCounts = useMemo(() => Object.fromEntries(['待开始', '办理中', '已结案', '已归档'].map(status => [status, searchMatches.filter(item => (item.lifecycleStatus || '办理中') === status).length])), [searchMatches])
+  const statusCounts = useMemo(() => Object.fromEntries(['办理中', '已结案', '已归档'].map(status => [status, searchMatches.filter(item => (item.lifecycleStatus || '办理中') === status).length])), [searchMatches])
   const filtered = useMemo(() => {
     const rows = searchMatches.filter(item => (item.lifecycleStatus || '办理中') === statusFilter)
     const nextByCase = new Map(rows.map(item => [item.id, nextKeyDate(state, item.id, today)]))
@@ -254,7 +254,7 @@ export function Cases() {
   const returnToList = () => {
     returnFocusRef.current = true
     if (createdCaseRef.current && current?.id === createdCaseRef.current) {
-      setStatusFilter(current.lifecycleStatus || '待开始')
+      setStatusFilter(current.lifecycleStatus || '办理中')
       setQuery('')
       setLastCase(current.id)
       createdCaseRef.current = null
@@ -270,7 +270,7 @@ export function Cases() {
   return <div className="cwb-content cwb-workspace-page cwb-cases-page">
     {!current ? <section className="cwb-case-picker">
       <label className="cwb-case-search"><span aria-hidden="true">⌕</span><input ref={searchRef} type="search" value={query} onChange={event => { bodyScrollRef.current = 0; document.querySelector('.cwb-body')?.scrollTo(0, 0); setQuery(event.target.value) }} placeholder="搜索委托方、相对方、项目名称或案号" aria-label="搜索项目" /></label>
-      <div className="cwb-case-list-toolbar"><div className="cwb-case-status-tabs" role="tablist" aria-label="项目整体状态">{['待开始', '办理中', '已结案', '已归档'].map(status => <button key={status} type="button" role="tab" aria-selected={statusFilter === status} onClick={() => { setStatusFilter(status); bodyScrollRef.current = 0; document.querySelector('.cwb-body')?.scrollTo(0, 0) }}>{status}<span>{statusCounts[status]}</span></button>)}</div>
+      <div className="cwb-case-list-toolbar"><div className="cwb-case-status-tabs" role="tablist" aria-label="项目整体状态">{['办理中', '已结案', '已归档'].map(status => <button key={status} type="button" role="tab" aria-selected={statusFilter === status} onClick={() => { setStatusFilter(status); bodyScrollRef.current = 0; document.querySelector('.cwb-body')?.scrollTo(0, 0) }}>{status}<span>{statusCounts[status]}</span></button>)}</div>
         <CaseSortMenu sort={sort} onChange={setSort} />
       </div>
       <div className="cwb-case-picker-list" aria-live="polite">{filtered.map(item => <button key={item.id} type="button" aria-current={item.id === lastCase ? 'true' : undefined} onClick={() => selectCase(item.id)}>

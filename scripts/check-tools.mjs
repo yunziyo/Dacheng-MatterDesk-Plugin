@@ -13,17 +13,20 @@ const registered = new Map()
 const ctx = { tools: { register(tool) { registered.set(tool.name, tool); return () => registered.delete(tool.name) } }, effect(fn) { fn() } }
 registerTools(ctx, store)
 
-for (const name of ['addTask', 'createCase', 'setCaseLifecycleStatus', 'createCaseStage', 'editCaseStage', 'editProjectTags', 'editProjectStageTags', 'editTask', 'recordProgress', 'scheduleTask', 'moveTaskSchedule', 'resizeTaskSchedule', 'startDocumentExtraction']) {
+for (const name of ['addTask', 'createCase', 'setCaseLifecycleStatus', 'createCaseStage', 'editCaseStage', 'editProjectTags', 'editProjectStageTags', 'editTask', 'recordProgress', 'scheduleTask', 'moveTaskSchedule', 'resizeTaskSchedule', 'startDocumentExtraction', 'listUnfiledDocuments', 'assignDocumentsToCase', 'intakeDocument', 'caseKeyDates', 'caseDocuments']) {
   assert.ok(registered.has(`case_workbench_${name}`), `missing case_workbench_${name}`)
 }
 assert.ok(!registered.has('case_workbench_confirmPreview'))
 assert.ok(!registered.has('case_workbench_undoChange'))
+const unfiled = JSON.parse(await registered.get('case_workbench_listUnfiledDocuments').execute({}))
+assert.equal(typeof unfiled.count, 'number')
+assert.ok(Array.isArray(unfiled.documents))
 
 const createdCase = JSON.parse(await registered.get('case_workbench_createCase').execute({ name: '工具接口验收案', shortName: '工具验收' }))
 assert.equal(createdCase.created, true)
-assert.equal(store.snapshot().state.cases.find(row => row.id === createdCase.caseId).lifecycleStatus, '待开始')
-const movedToActive = JSON.parse(await registered.get('case_workbench_setCaseLifecycleStatus').execute({ id: createdCase.caseId, status: '办理中' }))
-assert.equal(movedToActive.oldStatus, '待开始')
+assert.equal(store.snapshot().state.cases.find(row => row.id === createdCase.caseId).lifecycleStatus, '办理中')
+const movedToActive = JSON.parse(await registered.get('case_workbench_setCaseLifecycleStatus').execute({ id: createdCase.caseId, status: '已结案' }))
+assert.equal(movedToActive.oldStatus, '办理中')
 assert.equal(store.snapshot().state.changeLog[0].source, 'agent')
 const createdStage = JSON.parse(await registered.get('case_workbench_createCaseStage').execute({
   caseId: createdCase.caseId,

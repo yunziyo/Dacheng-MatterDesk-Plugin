@@ -13,7 +13,7 @@ function TabContent() {
   return (
     <WorkbenchContext.Consumer>
       {({ state, today }) => {
-        const pending = state.previews.filter(item => item.status === 'pending' && ['documentExtraction', 'dailyFeishu'].includes(item.kind)).length
+        const pending = state.previews.filter(item => item.status === 'pending' && item.kind === 'documentExtraction').length
         const todayList = todayTasks(state, today)
         const soon = keyDates(state, today).filter(row => row.daysLeft >= 0 && row.daysLeft <= 7)
         return (
@@ -24,8 +24,8 @@ function TabContent() {
               <p>完整仪表盘在左侧「案件工作台」。这里集中查看待确认改动和今天要办的事。</p>
               <div><b>{todayList.length}<small>今日待办</small></b><b>{soon.length}<small>7 天内关键日期</small></b><b>{pending}<small>待确认</small></b></div>
             </header>
-            <Section title="待确认" count={pending} note="仅文书提取与每日汇总需要你核对">
-              <PendingList emptyText="没有待核对事项。文书提取草稿和每日进度汇总会出现在这里。" />
+            <Section title="待确认" count={pending} note="仅文书提取草稿需要你核对">
+              <PendingList emptyText="没有待核对事项。文书提取草稿会出现在这里。" />
             </Section>
             <Section title="今日待办" count={todayList.length}>
               {todayList.length === 0

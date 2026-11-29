@@ -4,15 +4,21 @@ import { PendingList } from '../previews.jsx'
 import { Section, useWb } from '../ui.jsx'
 
 export function Materials() {
-  const { state, route, act } = useWb()
+  const { state, route, act, onIntakeChat, notify } = useWb()
   const [text, setText] = useState(SAMPLE_ASSIGNMENT_TEXT)
   const [caseId, setCaseId] = useState('c1')
   const [section, setSection] = useState(route.params.start || 'upload')
   useEffect(() => { if (route.params.start) setSection(route.params.start) }, [route.params.start])
   const startAssignment = async event => { event.preventDefault(); await act('startAssignmentPreview', { text }) }
   const tabs = [['upload', '判决书核对'], ['assignment', '任务安排'], ['evidence', '证据目录'], ['wechat', '微信截图']]
+  const unfiled = state.documents.filter(doc => !doc.caseId).length
+  const pendingCases = state.cases.filter(item => item.intakeState === 'pending').length
   return <div className="cwb-content cwb-workspace-page">
     <div className="cwb-page-title"><div><h1>材料</h1><p>四种匿名样例流程 · 识别结果先核对，再由你确认</p></div></div>
+    {onIntakeChat && (unfiled > 0 || pendingCases > 0) && <div className="cwb-material-box" style={{ marginBottom: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+      <div><strong>{pendingCases > 0 ? `有 ${pendingCases} 个项目还是文件夹名，等待识别` : `有 ${unfiled} 份材料还没有归属案件`}</strong><p>让 AI 读取材料正文：识别案件归属、案件名称与当事人；传票/保全/缴费等文书会提取开庭日期、保全到期日等关键日期，生成待核对草稿，确认后自动进入关键日期与提醒。</p></div>
+      <button type="button" className="cwb-btn cwb-btn--primary" onClick={async () => { try { await onIntakeChat() } catch (error) { notify(error.message, 'error') } }}>让 AI 识别建档</button>
+    </div>}
     <div className="cwb-material-tabs">{tabs.map(([id, label]) => <button key={id} aria-current={section === id} onClick={() => setSection(id)}>{label}</button>)}</div>
     <div className="cwb-material-layout"><div className="cwb-material-main">
       {section === 'upload' && <Section title="判决书识别" note="匿名样例，不读取或上传真实文件"><div className="cwb-material-box"><strong>民事判决书-癸餐饮.pdf</strong><p>样例含案号、裁判结果、文书落款日期及手写送达回证。生成后可核对送达日期，程序计算候选上诉期。</p><button className="cwb-btn cwb-btn--primary" onClick={() => act('startJudgmentPreview', {})}>演示识别并核对</button></div></Section>}

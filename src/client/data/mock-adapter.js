@@ -2,7 +2,7 @@ import { addDays, today } from '../../../shared/dates.js'
 import { createSampleState } from '../../../host/sample-data.js'
 
 const STORAGE_KEY = 'case-workbench.preview.v4'
-const STATUSES = ['待开始', '办理中', '已结案', '已归档']
+const STATUSES = ['办理中', '已结案', '已归档']
 const clone = value => structuredClone(value)
 
 const extraCases = [
@@ -34,11 +34,11 @@ function buildDemoState() {
   const state = createSampleState()
   state.previewSeedVersion = 4
   state.cases.forEach((item, index) => {
-    item.lifecycleStatus = index < 6 ? '办理中' : index < 9 ? '待开始' : '已结案'
+    item.lifecycleStatus = index < 9 ? '办理中' : '已结案'
   })
   extraCases.forEach(([name, shortName, caseNo, stage, kind], index) => {
     const rowIndex = index + 6
-    const lifecycleStatus = rowIndex < 12 ? '办理中' : rowIndex < 15 ? '待开始' : rowIndex < 20 ? '已结案' : '已归档'
+    const lifecycleStatus = rowIndex < 15 ? '办理中' : rowIndex < 20 ? '已结案' : '已归档'
     const number = String(rowIndex + 1).padStart(2, '0')
     state.cases.push({
       id: `demo-case-${number}`, name, shortName, caseNo, stage, kind, lifecycleStatus,
@@ -134,7 +134,7 @@ function buildDemoState() {
   }
 
   state.settings ??= {
-    reminderDays: [7, 3, 1], reminderTime: '09:00', dailySummaryTime: '18:00',
+    reminderDays: [7, 3, 1], reminderTime: '09:00',
     caseFolders: {}, rootPath: '', homeVariant: 'A',
   }
   state.sources ??= []
@@ -213,7 +213,7 @@ export function createPreviewAdapter() {
           const name = String(args.name || '').trim()
           if (!name) throw new Error('请填写案件名称')
           const id = recordId('case')
-          const item = { id, name, shortName: name.slice(0, 18), caseNo: '', plaintiff: '', defendant: '', ourSide: '', court: '', lawyer: '本人', stage: '立案准备', kind: '诉讼', lifecycleStatus: '待开始', folders: [], createdAt: `${localDay()}T${new Date().toTimeString().slice(0, 5)}` }
+          const item = { id, name, shortName: name.slice(0, 18), caseNo: '', plaintiff: '', defendant: '', ourSide: '', court: '', lawyer: '本人', stage: '立案准备', kind: '诉讼', lifecycleStatus: '办理中', folders: [], createdAt: `${localDay()}T${new Date().toTimeString().slice(0, 5)}` }
           state.cases.unshift(item)
           result = { created: true, caseId: id, name }
           break

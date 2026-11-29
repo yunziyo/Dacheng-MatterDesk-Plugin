@@ -24,23 +24,24 @@ try {
   writeFileSync(legacyPath, JSON.stringify({ schemaVersion: 2, state: { cases: [{ id: 'legacy-case', name: '旧项目' }], tasks: [] } }))
   const legacyStore = createStore({ persistPath: legacyPath, fileRoot: files })
   assert.equal(legacyStore.snapshot().state.cases[0].lifecycleStatus, '办理中')
-  assert.equal(legacyStore.snapshot().state.caseLifecycleStatusVersion, 1)
-  assert.equal(JSON.parse(readFileSync(legacyPath, 'utf8')).state.caseLifecycleStatusVersion, 1)
+  assert.equal(legacyStore.snapshot().state.caseLifecycleStatusVersion, 2)
+  assert.equal(JSON.parse(readFileSync(legacyPath, 'utf8')).state.caseLifecycleStatusVersion, 2)
 
   run('updateSettings', { patch: { rootPath: root } })
 
   // Case progress, task checklist, notes, and case navigation share stable IDs.
   const createdCase = run('createCase', { name: '发票归档验收案', shortName: '验收案' })
-  assert.equal(state().cases.find(row => row.id === createdCase.caseId).lifecycleStatus, '待开始')
-  const lifecycle = run('setCaseLifecycleStatus', { id: createdCase.caseId, status: '办理中' })
+  assert.equal(state().cases.find(row => row.id === createdCase.caseId).lifecycleStatus, '办理中')
+  const lifecycle = run('setCaseLifecycleStatus', { id: createdCase.caseId, status: '已结案' })
   const lifecycleLog = state().changeLog[0]
-  assert.equal(lifecycle.oldStatus, '待开始')
-  assert.equal(lifecycle.newStatus, '办理中')
+  assert.equal(lifecycle.oldStatus, '办理中')
+  assert.equal(lifecycle.newStatus, '已结案')
   assert.equal(lifecycleLog.source, 'user')
-  assert.equal(lifecycleLog.oldStatus, '待开始')
-  assert.equal(lifecycleLog.newStatus, '办理中')
+  assert.equal(lifecycleLog.oldStatus, '办理中')
+  assert.equal(lifecycleLog.newStatus, '已结案')
   run('undoChange', { changeId: lifecycle.changeId })
-  assert.equal(state().cases.find(row => row.id === createdCase.caseId).lifecycleStatus, '待开始')
+  assert.equal(state().cases.find(row => row.id === createdCase.caseId).lifecycleStatus, '办理中')
+  assert.throws(() => run('setCaseLifecycleStatus', { id: createdCase.caseId, status: '待开始' }), /案件状态只能是/)
   assert.throws(() => run('setCaseLifecycleStatus', { id: createdCase.caseId, status: '已判决' }), /案件状态只能是/)
   run('editProjectTags', { id: createdCase.caseId, field: 'client', values: ['客户甲', '客户甲', ''] })
   assert.deepEqual(state().cases.find(row => row.id === createdCase.caseId).client, ['客户甲'])
@@ -102,7 +103,7 @@ try {
   ] }, day)
   assert.ok(!preservationDates.some(row => row.id === 'preservation:pending-preservation'))
   assert.ok(preservationDates.some(row => row.id === 'preservation:active-preservation'))
-  const preservationReminders = remindersForDay({ ...state(), hearings: [], tasks: [], settings: { ...state().settings, reminderDays: [] }, preservations: [
+  const preservationReminders = remindersForDay({ ...state(), hearings: [], tasks: [], deadlines: [], settings: { ...state().settings, reminderDays: [] }, preservations: [
     { id: 'pending-reminder', caseId: createdCase.caseId, target: '待核实事项', endDate: addDays(day, 45), status: '待核实' },
     { id: 'active-reminder', caseId: createdCase.caseId, target: '已确认事项', endDate: addDays(day, 45), status: '保全中' },
   ] }, day)
@@ -186,6 +187,16 @@ try {
     kind:'preservation_notice', extracted:{stageId:'s3',properties:[{property:'测试账户',expiryDate:endDate,measure:'冻结银行存款',direction:'委托方申请',caseNumbers:[{type:'财保案号',number:'示例财保 001 号'},{type:'执保案号',number:'示例执保 002 号'}],contacts:[{name:'王法官',role:'保全联系人',phones:['示例电话 001','示例电话 002']}],materials:['保全裁定书','协助冻结通知书']}]}})
   run('confirmPreview',{id:preservationPreview.previewId})
   assert.ok(remindersForDay(state(),day).some(row => row.date === endDate))
+  // A confirmed appeal deadline gets its own three-day heads-up.
+  const judgment = run('ingestFile',{name:'判决书.pdf',caseId:'c2',documentType:'judgment',contentBase64:Buffer.from('judgment').toString('base64')})
+  const judgmentPreview = run('startDocumentExtraction',{documentId:judgment.documentId,kind:'judgment',extracted:{servedDate:day,result:'驳回上诉，维持原判'}})
+  run('confirmPreview',{id:judgmentPreview.previewId})
+  const appeal = state().deadlines.find(row => row.sourceDocumentId === judgment.documentId)
+  assert.equal(appeal.kind,'上诉期')
+  assert.equal(appeal.status,'待核实')
+  run('setDeadlineStatus',{id:appeal.id,status:'已确认'})
+  assert.ok(remindersForDay(state(),addDays(appeal.date,-3)).some(row => row.id === appeal.id))
+  assert.ok(!remindersForDay(state(),day).some(row => row.id === appeal.id))
   const extractedPreservation = state().preservations.find(row => row.sourceDocumentId === preservation.documentId)
   assert.equal(extractedPreservation.stageId, 's3')
   assert.deepEqual(extractedPreservation.caseNumbers.map(row => row.type), ['财保案号', '执保案号'])

@@ -162,6 +162,46 @@ function ActivityAndCalendar() {
   </div>
 }
 
+function IntakeBanner() {
+  const { state, onIntakeChat, notify } = useWb()
+  const pending = state.cases.filter(item => item.intakeState === 'pending').length
+  const unfiled = state.documents.filter(doc => !doc.caseId).length
+  if (!onIntakeChat || (!pending && !unfiled)) return null
+  const title = pending ? `${pending} 个项目还是文件夹名，等待识别` : `${unfiled} 份材料还没有归属案件`
+  return <div className="cwb-material-box" style={{ marginBottom: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+    <div><strong>{title}</strong><p>让 AI 读起诉状、裁决、传票、委托合同等关键文书，识别正式案名和当事人；你确认后才写入。</p></div>
+    <button type="button" className="cwb-btn cwb-btn--primary" onClick={async () => { try { await onIntakeChat() } catch (error) { notify(error.message, 'error') } }}>让 AI 识别</button>
+  </div>
+}
+
+function DailyDigest() {
+  const { state, today } = useWb()
+  const days = useMemo(() => {
+    const set = new Set()
+    for (const entry of state.worklog) {
+      const day = String(entry.at || '').slice(0, 10)
+      if (day) set.add(day)
+    }
+    return [...set].sort().reverse()
+  }, [state.worklog])
+  const [picked, setPicked] = useState('')
+  const active = picked || (days.includes(today) ? today : days[0] || today)
+  const entries = state.worklog.filter(entry => String(entry.at || '').slice(0, 10) === active)
+  const groups = new Map()
+  for (const entry of entries) {
+    const label = state.cases.find(item => item.id === entry.caseId)?.shortName || '个人 / 工作台'
+    groups.set(label, [...(groups.get(label) || []), entry])
+  }
+  const index = days.indexOf(active)
+  const prevDay = index >= 0 ? days[index + 1] : ''
+  const nextDay = index > 0 ? days[index - 1] : ''
+  return <Section title="每日纪要" count={groups.size} className="cwb-home-digest" note={`${active === today ? '今天' : active} · 按项目汇总当天记录`} actions={<div className="cwb-month-controls"><button type="button" aria-label="前一天" disabled={!prevDay} onClick={() => setPicked(prevDay)}>‹</button><button type="button" aria-label="后一天" disabled={!nextDay} onClick={() => setPicked(nextDay)}>›</button></div>}>
+    {groups.size === 0
+      ? <div className="cwb-empty">这一天还没有记录进展。在收件口写一句进展，就会出现在这里。</div>
+      : <ul className="cwb-simple-list">{[...groups.entries()].map(([label, rows]) => <li key={label}><b>{label}</b><span>{rows.map(row => row.text).join('；')}</span><small>{rows.length} 条</small></li>)}</ul>}
+  </Section>
+}
+
 export function Overview() {
   const { state, today } = useWb()
   const dates = useMemo(() => keyDates(state, today)
@@ -171,6 +211,8 @@ export function Overview() {
   return <div className="cwb-content cwb-home cwb-home-v2">
     <div className="cwb-home-heading"><h1>工作台</h1></div>
     <div className="cwb-home-top"><KeyDates rows={dates} /><CaptureComposer /></div>
+    <IntakeBanner />
+    <DailyDigest />
     <ActivityAndCalendar />
   </div>
 }

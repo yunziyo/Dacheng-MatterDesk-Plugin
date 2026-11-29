@@ -164,5 +164,13 @@ export function remindersForDay(state, day) {
     if (hearing.date && state.settings.reminderDays.includes(daysBetween(day, hearing.date)))
       rows.push({ id: hearing.id, caseId: hearing.caseId, title: ['开庭', hearing.time, hearing.place].filter(Boolean).join(' · '), date: hearing.date })
   }
+  // Only the appeal expiry gets a three-day heads-up; other legal deadlines
+  // (evidence, defence, execution, etc.) stay list-only for now.
+  for (const deadline of state.deadlines) {
+    if (deadline.kind !== '上诉期') continue
+    if (!['已确认', '已调整'].includes(deadline.status)) continue
+    if (deadline.date && addDays(deadline.date, -3) === day)
+      rows.push({ id: deadline.id, caseId: deadline.caseId, title: `${deadline.title} · 到期前 3 天`, date: deadline.date })
+  }
   return rows
 }
